@@ -11,6 +11,7 @@
 # Third Party
 import torch
 
+from curobo.cuda_robot_model.cuda_robot_model import CudaRobotModel
 # CuRobo
 from curobo.geom.sdf.world import (
     CollisionQueryBuffer,
@@ -19,9 +20,12 @@ from curobo.geom.sdf.world import (
 )
 from curobo.geom.sdf.world_mesh import WorldMeshCollision
 from curobo.geom.types import Cuboid, WorldConfig
+from curobo.rollout.arm_base import ArmBase
+from curobo.rollout.cost.self_collision_cost import SelfCollisionCost, SelfCollisionCostConfig
 from curobo.types.base import TensorDeviceType
 from curobo.types.math import Pose
-from curobo.util_file import get_world_configs_path, join_path, load_yaml
+from curobo.types.robot import RobotConfig
+from curobo.util_file import get_robot_configs_path, get_world_configs_path, join_path, load_yaml
 
 
 def test_world_primitive():
@@ -47,6 +51,41 @@ def test_world_primitive():
     assert abs(d_sph[0].item() - 0.1) < 1e-3
     assert abs(d_sph[1].item() - 0.0) < 1e-9
     assert abs(d_sph[2].item() - 0.1) < 1e-3
+
+def test_world_link_mask_keeps_self_geometry():
+    tensor_args = TensorDeviceType()
+    config = load_yaml(join_path(get_robot_configs_path(), "franka.yml"))["robot_cfg"]
+    config["kinematics"]["world_collision_ignore_links"] = ["panda_link0"]
+    config["kinematics"]["debug"] = {"self_collision_experimental": False}
+    robot = CudaRobotModel(RobotConfig.from_dict(config, tensor_args).kinematics)
+    kinematics = robot.kinematics_config
+    links = kinematics.link_sphere_idx_map
+    base = kinematics.link_name_to_idx_map["panda_link0"]
+    hand = kinematics.link_name_to_idx_map["panda_link7"]
+    base_sphere = torch.nonzero(links == base).flatten()[0].item()
+    hand_sphere = torch.nonzero(links == hand).flatten()[0].item()
+    rollout = ArmBase.__new__(ArmBase)
+    rollout._world_sphere_indices = torch.nonzero(links != base).flatten()
+    spheres = torch.zeros((1, 1, len(links), 4), **tensor_args.as_torch_dict())
+    spheres[0, 0, :, 0] = torch.arange(len(links), device=tensor_args.device) * 10 + 10
+    spheres[0, 0, :, 3] = 0.1
+    spheres[0, 0, base_sphere, 0] = 0
+    world = WorldConfig.from_dict(load_yaml(join_path(get_world_configs_path(), "collision_test.yml")))
+    checker = WorldPrimitiveCollision(WorldCollisionConfig(world_model=world, tensor_args=tensor_args))
+    world_spheres = rollout._world_spheres(spheres)
+    buffers = CollisionQueryBuffer.initialize_from_shape(
+        world_spheres.shape, tensor_args, checker.collision_types
+    )
+    weight, activation = tensor_args.to_device([1]), tensor_args.to_device([0.0])
+    assert torch.count_nonzero(checker.get_sphere_distance(world_spheres, buffers, weight, activation)).item() == 0
+    spheres[0, 0, hand_sphere, 0] = 0
+    world_spheres = rollout._world_spheres(spheres)
+    assert checker.get_sphere_distance(world_spheres, buffers, weight, activation).sum().item() > 0
+    self_cost = SelfCollisionCost(
+        SelfCollisionCostConfig(weight=1.0, tensor_args=tensor_args,
+                                self_collision_kin_config=robot.get_self_collision_config())
+    )
+    assert self_cost.forward(spheres).item() > 0
 
 
 def test_batch_world_primitive():

@@ -240,6 +240,20 @@ class ArmBase(RolloutBase, ArmBaseConfig):
         self._goal_idx_update = True
         # Create the dynamical system used for rollouts
         self.dynamics_model = KinematicModel(self.model_cfg)
+        # World and self collision share FK spheres. Only world queries omit
+        # explicitly configured links; self collision always uses the full set.
+        robot = self.dynamics_model.robot_model
+        generator = robot.generator_config
+        ignored = None if generator is None else generator.world_collision_ignore_links
+        self._world_sphere_indices = None
+        if ignored:
+            kinematics = robot.kinematics_config
+            ignored_ids = {kinematics.link_name_to_idx_map[name] for name in ignored}
+            kept = [
+                i for i, link in enumerate(kinematics.link_sphere_idx_map.tolist())
+                if link not in ignored_ids
+            ]
+            self._world_sphere_indices = torch.tensor(kept, dtype=torch.long, device=self.tensor_args.device)
 
         self.n_dofs = self.dynamics_model.n_dofs
         self.traj_dt = self.dynamics_model.traj_dt
@@ -335,6 +349,11 @@ class ArmBase(RolloutBase, ArmBaseConfig):
         self.update_cost_dt(self.dynamics_model.dt_traj_params.base_dt)
         return RolloutBase._init_after_config_load(self)
 
+    def _world_spheres(self, spheres: torch.Tensor) -> torch.Tensor:
+        if self._world_sphere_indices is None:
+            return spheres
+        return spheres.index_select(-2, self._world_sphere_indices)
+
     def cost_fn(self, state: KinematicModelState, action_batch=None, return_list=False):
         # ee_pos_batch, ee_rot_batch = state_dict["ee_pos_seq"], state_dict["ee_rot_seq"]
         state_batch = state.state_seq
@@ -362,10 +381,11 @@ class ArmBase(RolloutBase, ArmBaseConfig):
         if (
             self.cost_cfg.primitive_collision_cfg is not None
             and self.primitive_collision_cost.enabled
+            and (self._world_sphere_indices is None or self._world_sphere_indices.numel() > 0)
         ):
             with profiler.record_function("cost/collision"):
                 coll_cost = self.primitive_collision_cost.forward(
-                    state.robot_spheres,
+                    self._world_spheres(state.robot_spheres),
                     env_query_idx=self._goal_buffer.batch_world_idx,
                 )
                 cost_list.append(coll_cost)
@@ -391,15 +411,16 @@ class ArmBase(RolloutBase, ArmBaseConfig):
         if (
             self.constraint_cfg.primitive_collision_cfg is not None
             and self.primitive_collision_constraint.enabled
+            and (self._world_sphere_indices is None or self._world_sphere_indices.numel() > 0)
         ):
             if use_batch_env and self._goal_buffer.batch_world_idx is not None:
                 coll_constraint = self.primitive_collision_constraint.forward(
-                    state.robot_spheres,
+                    self._world_spheres(state.robot_spheres),
                     env_query_idx=self._goal_buffer.batch_world_idx,
                 )
             else:
                 coll_constraint = self.primitive_collision_constraint.forward(
-                    state.robot_spheres, env_query_idx=None
+                    self._world_spheres(state.robot_spheres), env_query_idx=None
                 )
 
             constraint_list.append(coll_constraint)

@@ -96,6 +96,9 @@ class CudaRobotGeneratorConfig:
     #: direction (i.e., not necessary to mention "link1" in ignore list for "link2").
     self_collision_ignore: Optional[Dict[str, List[str]]] = None
 
+    #: Links whose spheres are used for self collision but not world collision.
+    world_collision_ignore_links: Optional[List[str]] = None
+
     #: Debugging information to pass to kinematics module.
     debug: Optional[Dict[str, Any]] = None
 
@@ -206,6 +209,10 @@ class CudaRobotGeneratorConfig:
             self.link_names = [self.ee_link]
         if self.collision_link_names is None:
             self.collision_link_names = []
+        if self.world_collision_ignore_links is not None:
+            unknown = set(self.world_collision_ignore_links) - set(self.collision_link_names)
+            if unknown:
+                raise ValueError(f"world collision ignored links have no collision spheres: {sorted(unknown)}")
         if self.ee_link not in self.link_names:
             self.link_names.append(self.ee_link)
         if self.collision_spheres is not None:
