@@ -900,7 +900,10 @@ class CudaRobotGenerator(CudaRobotGeneratorConfig):
 
         """
         coll_cpu = collision_threshold.cpu()
-        max_checks_per_thread = 512
+        # CUDA permits 1024 threads per block. The old 512-thread allocation
+        # overflowed whenever the launch needed more than 512 threads to load
+        # sphere data or process collision pairs.
+        max_checks_per_thread = 1024
         thread_loc = torch.zeros((2 * 32 * max_checks_per_thread), dtype=torch.int16) - 1
         n_spheres = coll_cpu.shape[0]
         sl_idx = 0

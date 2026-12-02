@@ -17,12 +17,43 @@ import pytest
 import torch
 
 # CuRobo
+from curobo.cuda_robot_model.cuda_robot_generator import CudaRobotGenerator
 from curobo.cuda_robot_model.cuda_robot_model import CudaRobotModel
+from curobo.cuda_robot_model.types import SelfCollisionKinematicsConfig
 from curobo.rollout.cost.self_collision_cost import SelfCollisionCost, SelfCollisionCostConfig
 from curobo.types.base import TensorDeviceType
 from curobo.types.robot import RobotConfig
 from curobo.util_file import get_robot_configs_path, join_path, load_yaml
 
+
+def test_sparse_collision_over_16384_pairs_matches_matrix():
+    tensor_args = TensorDeviceType()
+    count = 200
+    threshold = torch.ones((count, count), **tensor_args.as_torch_dict())
+    generator = CudaRobotGenerator.__new__(CudaRobotGenerator)
+    locations, size, valid, checks_per_thread = generator._create_self_collision_thread_data(threshold)
+    assert valid and size == count * (count - 1)
+    matrix = torch.ones((count, count), dtype=torch.uint8, device=tensor_args.device)
+    matrix.fill_diagonal_(0)
+    config = SelfCollisionKinematicsConfig(
+        offset=torch.zeros(count, **tensor_args.as_torch_dict()),
+        thread_location=locations,
+        thread_max=size,
+        collision_matrix=matrix,
+        experimental_kernel=True,
+        checks_per_thread=checks_per_thread,
+    )
+    cost = SelfCollisionCost(SelfCollisionCostConfig(weight=1.0, tensor_args=tensor_args, self_collision_kin_config=config))
+    spheres = torch.zeros((1, 1, count, 4), **tensor_args.as_torch_dict())
+    spheres[0, 0, :, 0] = torch.arange(count, device=tensor_args.device) * 10
+    spheres[0, 0, :, 3] = 0.1
+    spheres[0, 0, -1, 0] = spheres[0, 0, 0, 0]
+    sparse = cost.forward(spheres).clone()
+    config.experimental_kernel = False
+    cost._out_distance.zero_()
+    matrix_result = cost.forward(spheres)
+    assert sparse.item() > 0
+    torch.testing.assert_close(sparse, matrix_result)
 
 @pytest.mark.parametrize(
     "batch_size, horizon",
