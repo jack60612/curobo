@@ -146,6 +146,7 @@ class JointLimits:
         self.position.copy_(new_jl.position)
         self.velocity.copy_(new_jl.velocity)
         self.acceleration.copy_(new_jl.acceleration)
+        self.jerk.copy_(new_jl.jerk)
         self.effort = copy_if_not_none(new_jl.effort, self.effort)
         return self
 
@@ -463,8 +464,6 @@ class KinematicsTensorConfig:
         """Post initialization checks and data transfer to device tensors."""
         if self.cspace is None and self.joint_limits is not None:
             self.load_cspace_cfg_from_kinematics()
-        if self.joint_limits is not None and self.cspace is not None:
-            self.joint_limits = self.cspace.scale_joint_limits(self.joint_limits)
         if self.link_spheres is not None and self.reference_link_spheres is None:
             self.reference_link_spheres = self.link_spheres.clone()
 
