@@ -40,6 +40,7 @@ namespace Curobo
     __global__ void self_collision_distance_kernel(
       scalar_t *out_distance,        // batch x 1
       scalar_t *out_vec,             // batch x nspheres x 4
+      uint8_t *sparse_index,
       const scalar_t *robot_spheres, // batch x nspheres x 4
       const scalar_t *offsets,
       const uint8_t *coll_matrix,
@@ -61,7 +62,13 @@ namespace Curobo
       // iterate over spheres:
       for (int i = 0; i < nspheres; i++)
       {
-        sph1 = *(float4 *)&robot_spheres[batch_idx * nspheres * 4 + i * 4];
+        const int index = batch_idx * nspheres + i;
+        if (write_grad && sparse_index[index] != 0)
+        {
+          *(float4 *)&out_vec[index * 4] = make_float4(0.0);
+          sparse_index[index] = 0;
+        }
+        sph1 = *(float4 *)&robot_spheres[index * 4];
         sph1.w += offsets[i];
 
         for (int j = i + 1; j < nspheres; j++)
@@ -88,23 +95,19 @@ namespace Curobo
         }
       }
 
-      // write out pose distance:
-      if (max_penetration > 0)
+      // A clear query must overwrite the preceding query's penetration.
+      out_distance[batch_idx] = weight[0] * max_penetration;
+      if (write_grad && max_penetration > 0)
       {
-        out_distance[batch_idx] = weight[0] * max_penetration;
-
-        if (write_grad)
-        {
-          float3 sph1_g =
-              *(float3 *)&robot_spheres[4 * (batch_idx * nspheres + sph1_idx)];
-          float3 sph2_g =
-              *(float3 *)&robot_spheres[4 * (batch_idx * nspheres + sph2_idx)];
-            float3 dist_vec = normalize(sph1_g - sph2_g);
-          *(float3 *)&out_vec[batch_idx * nspheres * 4 + sph1_idx * 4] =
-            weight[0] * -1 * dist_vec;
-          *(float3 *)&out_vec[batch_idx * nspheres * 4 + sph2_idx * 4] =
-            weight[0] * dist_vec;
-        }
+        const int i = batch_idx * nspheres + sph1_idx;
+        const int j = batch_idx * nspheres + sph2_idx;
+        float3 sph1_g = *(float3 *)&robot_spheres[4 * i];
+        float3 sph2_g = *(float3 *)&robot_spheres[4 * j];
+        float3 dist_vec = normalize(sph1_g - sph2_g);
+        *(float3 *)&out_vec[4 * i] = weight[0] * -1 * dist_vec;
+        *(float3 *)&out_vec[4 * j] = weight[0] * dist_vec;
+        sparse_index[i] = 1;
+        sparse_index[j] = 1;
       }
     }
 
@@ -749,6 +752,7 @@ std::vector<torch::Tensor>self_collision_distance(
         << < blocksPerGrid, threadsPerBlock, smemSize, stream >> > (
         out_distance.data_ptr<scalar_t>(),
         out_vec.data_ptr<scalar_t>(),
+        sparse_index.data_ptr<uint8_t>(),
         robot_spheres.data_ptr<scalar_t>(),
         collision_offset.data_ptr<scalar_t>(),
         collision_matrix.data_ptr<uint8_t>(),

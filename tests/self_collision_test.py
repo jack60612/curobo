@@ -47,13 +47,24 @@ def test_sparse_collision_over_16384_pairs_matches_matrix():
     spheres = torch.zeros((1, 1, count, 4), **tensor_args.as_torch_dict())
     spheres[0, 0, :, 0] = torch.arange(count, device=tensor_args.device) * 10
     spheres[0, 0, :, 3] = 0.1
-    spheres[0, 0, -1, 0] = spheres[0, 0, 0, 0]
+    clear = spheres.clone().requires_grad_()
+    spheres[0, 0, -1, 0] = 0.05
+    spheres.requires_grad_()
     sparse = cost.forward(spheres).clone()
     config.experimental_kernel = False
-    cost._out_distance.zero_()
-    matrix_result = cost.forward(spheres)
+    matrix = SelfCollisionCost(
+        SelfCollisionCostConfig(weight=1.0, tensor_args=tensor_args, self_collision_kin_config=config)
+    )
+    matrix_result = matrix.forward(spheres)
     assert sparse.item() > 0
     torch.testing.assert_close(sparse, matrix_result)
+    assert torch.count_nonzero(torch.autograd.grad(matrix_result.sum(), spheres)[0]).item() > 0
+
+    # 200 spheres enter the large matrix fallback. A clear pose evaluated
+    # with the same cost must not inherit the old penetration or gradient.
+    clear_result = matrix.forward(clear)
+    assert clear_result.item() == 0.0
+    assert torch.count_nonzero(torch.autograd.grad(clear_result.sum(), clear)[0]).item() == 0
 
 @pytest.mark.parametrize(
     "batch_size, horizon",
